@@ -1,0 +1,10 @@
+# Server override: no open port, reachable only through the shared Caddy on the "edge" network
+services:
+  api:
+    container_name: leadpilot-api
+    ports: !reset []
+    networks: [default, edge]
+
+networks:
+  edge:
+    external: true

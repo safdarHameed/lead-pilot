@@ -1,0 +1,411 @@
+"""
+Lead research: queries -> web search -> candidate companies -> qualification per criterion.
+
+The model reads pages and proposes. Code verifies every quote against the page,
+drops or downgrades what it cannot verify, and computes the score.
+"""
+
+import re
+import uuid
+from typing import Literal, get_args
+from urllib.parse import urlparse
+
+from pydantic import BaseModel, Field, field_validator
+
+from app import search as web
+from app.evidence import normalize, quote_in
+from app.llm import LLMError, chat_json
+from app.schemas import (
+    Criterion,
+    Evidence,
+    EvidenceType,
+    Lead,
+    ResearchRequest,
+    ResearchResponse,
+)
+from app.usage import Usage
+
+CANDIDATE_TEXT_CHARS = 1200  # per search result shown when picking companies
+QUALIFY_PAGE_CHARS = 2500  # per page shown when checking one company
+QUALIFY_MAX_PAGES = 4
+
+
+# ---------- criteria ----------
+
+
+def build_criteria(req: ResearchRequest) -> list[tuple[str, str]]:
+    """(short label for the UI, full text for the model). Built by code from the form."""
+    criteria = [("ICP fit", f"Matches the ideal customer: {req.icp}")]
+    if req.industries:
+        criteria.append(
+            (
+                "Industry",
+                f"Works in one of these industries: {', '.join(req.industries)}",
+            )
+        )
+    if req.regions:
+        criteria.append(
+            ("Region", f"Is based in or sells in: {', '.join(req.regions)}")
+        )
+    if req.company_size:
+        criteria.append(("Size", f"Has about {req.company_size} employees"))
+    for signal in req.signals:
+        criteria.append((signal, f"Shows this buying signal: {signal}"))
+    return criteria
+
+
+# ---------- step 1: search queries ----------
+
+
+class QueryPlan(BaseModel):
+    queries: list[str] = Field(min_length=1, max_length=4)
+
+
+PLAN_SYSTEM = """You help a startup founder find potential customer companies.
+Write 3 web search queries that will find pages naming REAL companies that match the ideal
+customer profile: company websites, funding or hiring news, lists of startups in that market.
+Do not search for the founder's own product or for general market trends.
+Keep each query short, like a person would type it."""
+
+
+def plan_queries(req: ResearchRequest, usage: Usage) -> list[str]:
+    user = (
+        f"Product: {req.product}\nIdeal customer: {req.icp}\n"
+        f"Industries: {', '.join(req.industries) or 'any'}\n"
+        f"Regions: {', '.join(req.regions) or 'any'}\n"
+        f"Buying signals: {', '.join(req.signals) or 'none given'}"
+    )
+    plan = chat_json(PLAN_SYSTEM, user, QueryPlan, temperature=0.4, usage=usage)
+    return [q.strip() for q in plan.queries if q.strip()][:3]
+
+
+# ---------- step 2: candidate companies ----------
+
+
+class Candidate(BaseModel):
+    name: str
+    website: str | None = None
+    source: int  # number of the search result that names the company
+    quote: str  # exact words from that result that name the company
+
+
+class CandidateList(BaseModel):
+    companies: list[Candidate] = Field(max_length=10)
+
+
+CANDIDATES_SYSTEM = """You pick potential customer companies from web search results.
+Rules:
+- Only companies that are NAMED in the results. Never add a company from your own knowledge.
+- Only companies that could buy the product. Skip media sites, blogs, directories,
+  consultancies and investors, and skip companies that sell the same thing as the founder.
+- "source" is the number of the result, "quote" is an exact sentence copied from that result
+  that contains the company name. Copy it character by character, do not shorten or rephrase.
+- At most 10 companies, the best matches first."""
+
+
+def _shown(page: web.Page) -> str:
+    return page.text[:CANDIDATE_TEXT_CHARS]
+
+
+def candidate_problems(cands: CandidateList, pages: list[web.Page]) -> list[str]:
+    problems = []
+    for c in cands.companies:
+        if not 1 <= c.source <= len(pages):
+            problems.append(
+                f"'{c.name}': source {c.source} does not exist (1-{len(pages)})."
+            )
+            continue
+        if not quote_in(c.quote, _shown(pages[c.source - 1])):
+            problems.append(
+                f"'{c.name}': the quote is not in result {c.source}. Copy it exactly."
+            )
+        elif normalize(c.name) not in normalize(c.quote):
+            problems.append(f"'{c.name}': the quote does not contain the company name.")
+    return problems
+
+
+def find_candidates(
+    req: ResearchRequest, pages: list[web.Page], usage: Usage
+) -> list[tuple[Candidate, web.Page]]:
+    results = "\n\n".join(
+        f"[{i}] {p.title}\nURL: {p.url}\n{_shown(p)}"
+        for i, p in enumerate(pages, start=1)
+    )
+    user = f"Product: {req.product}\nIdeal customer: {req.icp}\n\nSearch results:\n{results}"
+    cands = chat_json(
+        CANDIDATES_SYSTEM,
+        user,
+        CandidateList,
+        temperature=0.2,
+        check=lambda c: candidate_problems(c, pages),
+        usage=usage,
+    )
+    # Code keeps only what it could verify, one entry per company
+    kept, seen = [], set()
+    for c in cands.companies:
+        key = normalize(c.name)
+        if key in seen or not 1 <= c.source <= len(pages):
+            continue
+        page = pages[c.source - 1]
+        if quote_in(c.quote, _shown(page)) and key in normalize(c.quote):
+            seen.add(key)
+            kept.append((c, page))
+    return kept
+
+
+# ---------- step 3: qualification ----------
+
+EVIDENCE_TYPES = get_args(EvidenceType)
+STATUS_WORDS = {
+    "met": "met",
+    "yes": "met",
+    "true": "met",
+    "not_met": "not_met",
+    "not met": "not_met",
+    "no": "not_met",
+    "false": "not_met",
+}
+
+
+class CriterionCheck(BaseModel):
+    criterion: int  # 1-based number of the criterion
+    status: Literal["met", "not_met", "unknown"]
+    page: int | None = None  # number of the page the quote is from
+    quote: str | None = None  # exact words from that page
+    kind: EvidenceType = "website"
+    note: str = ""
+
+    # Small formatting slips should not cost a whole company: they are fixed here,
+    # while everything that matters (quote on the page) is still checked by code.
+    @field_validator("status", mode="before")
+    @classmethod
+    def any_status(cls, value):
+        return STATUS_WORDS.get(str(value or "").strip().lower(), "unknown")
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def any_kind(cls, value):
+        value = str(value or "").strip().lower()
+        return value if value in EVIDENCE_TYPES else "website"
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def no_null_note(cls, value):
+        return value or ""
+
+
+class Qualification(BaseModel):
+    summary: str = ""
+    industry: str | None = None
+    location: str | None = None
+    checks: list[CriterionCheck]
+    reasoning: str = ""
+
+    @field_validator("summary", "reasoning", mode="before")
+    @classmethod
+    def no_null_text(cls, value):
+        return value or ""
+
+
+QUALIFY_SYSTEM = """You check ONE company against a founder's criteria, using ONLY the pages given.
+For every criterion give a status:
+- "met" or "not_met": only with an exact quote from one page that shows it, and that page's number;
+- "unknown": the pages do not say. This is a normal, honest answer. Never guess.
+Never use outside knowledge about the company. Copy quotes character by character.
+"kind" says what the quote is: news, hiring, tech, funding, social or website.
+"summary": one or two sentences on what the company does, from the pages.
+"reasoning": two or three sentences on why it may or may not be a good lead, naming the criteria."""
+
+
+def _around_name(
+    text: str, name: str, budget: int = QUALIFY_PAGE_CHARS, radius: int = 500
+) -> str:
+    """Parts of the page around mentions of the company, so the model reads what matters."""
+    spans = [
+        (max(0, m.start() - radius), m.end() + radius)
+        for m in re.finditer(re.escape(name), text, flags=re.IGNORECASE)
+    ]
+    if not spans:
+        return text[:budget]
+    merged = [list(spans[0])]
+    for start, end in spans[1:]:
+        if start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return " ... ".join(text[s:e] for s, e in merged)[:budget]
+
+
+def qualify_problems(
+    q: Qualification, criteria_count: int, shown: list[str]
+) -> list[str]:
+    problems = []
+    numbers = [c.criterion for c in q.checks]
+    missing = sorted(set(range(1, criteria_count + 1)) - set(numbers))
+    if missing:
+        problems.append(
+            f"Criteria {missing} have no check. Give one check per criterion."
+        )
+    if len(numbers) != len(set(numbers)):
+        problems.append("Some criteria are checked more than once.")
+    for c in q.checks:
+        if c.status == "unknown":
+            continue
+        if c.page is None or not 1 <= c.page <= len(shown):
+            problems.append(
+                f"Criterion {c.criterion}: '{c.status}' needs a page number 1-{len(shown)}."
+            )
+        elif not quote_in(c.quote, shown[c.page - 1]):
+            problems.append(
+                f"Criterion {c.criterion}: the quote is not on page {c.page}. "
+                "Copy it exactly, or use status 'unknown'."
+            )
+    return problems
+
+
+def qualify(
+    cand: Candidate,
+    source: web.Page,
+    criteria: list[tuple[str, str]],
+    run_id: str,
+    usage: Usage,
+    notes: list[str],
+) -> Lead:
+    # Pages: the result that named the company + a search about the company itself.
+    # Only pages that mention the company are kept, to avoid a different company with the same name.
+    pages, urls = [source], {source.url}
+    try:
+        extra = web.search(
+            f"{cand.name} {cand.website or ''} company".strip(),
+            max_results=3,
+            usage=usage,
+        )
+    except web.SearchError:
+        extra = []  # still qualify from the page that named the company
+        notes.append(f"{cand.name}: the extra search failed, only one page was read.")
+    for p in extra:
+        if p.url not in urls and normalize(cand.name) in normalize(p.text):
+            pages.append(p)
+            urls.add(p.url)
+    pages = pages[:QUALIFY_MAX_PAGES]
+    lead_id = f"{_slug(cand.name)}-{run_id.removeprefix('run-')}"  # unique across runs
+    shown = [_around_name(p.text, cand.name) for p in pages]
+
+    listing = "\n".join(f"{i}. {text}" for i, (text, _) in enumerate(criteria, start=1))
+    body = "\n\n".join(
+        f"[page {i}] {p.title}\nURL: {p.url}\n{s}"
+        for i, (p, s) in enumerate(zip(pages, shown), start=1)
+    )
+    q = chat_json(
+        QUALIFY_SYSTEM,
+        f"Company: {cand.name}\n\nCriteria:\n{listing}\n\nPages:\n{body}",
+        Qualification,
+        temperature=0.1,
+        check=lambda q: qualify_problems(q, len(criteria), shown),
+        usage=usage,
+    )
+
+    # Code decides what counts: a "met"/"not_met" without a verifiable quote becomes "unknown"
+    by_number = {c.criterion: c for c in q.checks if 1 <= c.criterion <= len(criteria)}
+    out_criteria, evidence = [], []
+    for i, (label, _) in enumerate(criteria, start=1):
+        c = by_number.get(i)
+        status = c.status if c else "unknown"
+        verified = (
+            c is not None
+            and c.page is not None
+            and 1 <= c.page <= len(shown)
+            and quote_in(c.quote, shown[c.page - 1])
+        )
+        if status != "unknown" and not verified:
+            notes.append(
+                f"{cand.name}: '{label}' downgraded to unknown, its quote was not found on the page."
+            )
+            status = "unknown"
+        if status != "unknown":
+            page = pages[c.page - 1]
+            evidence.append(
+                Evidence(
+                    id=f"{lead_id}-{i}",
+                    type=c.kind,
+                    source=_domain(page.url),
+                    url=page.url,
+                    title=page.title,
+                    snippet=c.quote.strip(),
+                    confidence=1.0,
+                    criterion=label,
+                )
+            )
+        note = (c.note if c else "") or (
+            "Not found in the pages read." if status == "unknown" else ""
+        )
+        out_criteria.append(
+            Criterion(label=label, score=int(status == "met"), status=status, note=note)
+        )
+
+    met = sum(c.score for c in out_criteria)
+    return Lead(
+        id=lead_id,
+        company=cand.name,
+        domain=_domain(cand.website) if cand.website else "",
+        industry=q.industry or "Unknown",
+        location=q.location or "Unknown",
+        summary=q.summary or "No summary.",
+        reasoning=q.reasoning or "No reasoning given.",
+        score=round(100 * met / len(out_criteria)),
+        tags=[c.label for c in out_criteria if c.status == "met"],
+        criteria=out_criteria,
+        evidence=evidence,
+        runId=run_id,
+    )
+
+
+# ---------- the whole run ----------
+
+
+def research(req: ResearchRequest, max_leads: int) -> ResearchResponse:
+    usage, notes = Usage(), []
+    run_id = f"run-{uuid.uuid4().hex[:6]}"
+    criteria = build_criteria(req)
+
+    pages, urls = [], set()
+    for query in plan_queries(req, usage):
+        for p in web.search(query, max_results=5, usage=usage):
+            if p.url not in urls:
+                pages.append(p)
+                urls.add(p.url)
+    if not pages:
+        return ResearchResponse(
+            run_id=run_id,
+            leads=[],
+            notes=["Search returned no pages."],
+            usage=usage.as_dict(),
+        )
+
+    candidates = find_candidates(req, pages, usage)[: min(req.max_leads, max_leads)]
+    leads = []
+    for cand, page in candidates:
+        try:
+            leads.append(qualify(cand, page, criteria, run_id, usage, notes))
+        except LLMError:
+            # One unreadable answer skips that company, not the whole run
+            notes.append(
+                f"{cand.name}: skipped, the model's answer could not be read twice."
+            )
+    leads.sort(key=lambda lead: lead.score, reverse=True)
+    if not leads:
+        notes.append(
+            "No company in the search results could be verified. Try a broader description."
+        )
+    return ResearchResponse(
+        run_id=run_id, leads=leads, notes=notes, usage=usage.as_dict()
+    )
+
+
+def _slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "company"
+
+
+def _domain(url: str) -> str:
+    host = urlparse(url if "//" in url else f"https://{url}").netloc
+    return host.removeprefix("www.")

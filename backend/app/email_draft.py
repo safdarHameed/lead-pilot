@@ -1,5 +1,7 @@
 """Outreach email draft, written ONLY from evidence the founder approved."""
 
+import re
+
 from pydantic import BaseModel, Field
 
 from app.evidence import numbers_in
@@ -22,7 +24,13 @@ class EmailOut(BaseModel):
     used_evidence: list[str] = Field(min_length=1)  # ids of the evidence the email refers to
 
 
-EMAIL_SYSTEM = """You write a first outreach email from a startup founder to a potential customer company.
+EMAIL_SYSTEM = """You write a first outreach email FROM a startup founder TO a potential customer company.
+Who is who:
+- The SENDER is the founder. The sender's product is the "Product" below.
+- The RECIPIENT is the "Recipient company". The evidence is news about the RECIPIENT, never about the sender.
+- Write in the sender's voice: "I", "we", "our product" mean the sender. The recipient is "you" / "your team".
+- Mention a fact from the evidence as something you noticed about THEM ("I saw that you..."),
+  then say in one sentence how the sender's product could help them.
 Rules:
 - Use ONLY the facts in the approved evidence and the product description. Invent nothing:
   no numbers, names, events or claims that are not there.
@@ -41,6 +49,13 @@ def email_problems(e: EmailOut, req: EmailRequest) -> list[str]:
         problems.append(f"The body is {len(e.body)} characters, keep it under {MAX_BODY_CHARS}.")
     if any(mark in e.body for mark in ("[", "{", "http")):
         problems.append("The body has a link or a placeholder in brackets. Remove it.")
+    # The sender must not speak as the recipient ("I'm Nikita from Wonnda", "we at Wonnda")
+    company = re.escape(req.company)
+    if re.search(rf"\b(I'm|I am|we're|we are|we at|here at|from)\b[^.!?\n]{{0,40}}\b{company}\b", e.body, re.IGNORECASE):
+        problems.append(
+            f"The email speaks as if the sender works at {req.company}. "
+            f"The sender writes TO {req.company}: refer to them as 'you' or by name."
+        )
     # Every number in the email must come from the evidence or the product description
     allowed = numbers_in(req.product) | numbers_in(req.company)
     for ev in req.evidence:
@@ -55,10 +70,12 @@ def draft_email(req: EmailRequest) -> EmailResponse:
     usage = Usage()
     evidence = "\n".join(f"- id {ev.id}: \"{ev.snippet}\" ({ev.title})" for ev in req.evidence)
     user = (
-        f"Product: {req.product}\nCompany: {req.company}\n"
-        f"About the company: {req.summary or 'not given'}\n"
-        f"Approved evidence:\n{evidence}\n"
-        f"Tone: {TONES[req.tone]}\nSender name: {req.sender_name or 'not given'}"
+        f"SENDER: {req.sender_name or 'the founder'}, founder of a startup.\n"
+        f"Product (the sender's): {req.product}\n\n"
+        f"RECIPIENT company: {req.company}\n"
+        f"About the recipient: {req.summary or 'not given'}\n"
+        f"Approved evidence about the recipient:\n{evidence}\n\n"
+        f"Tone: {TONES[req.tone]}"
     )
     out = chat_json(EMAIL_SYSTEM, user, EmailOut, temperature=0.5,
                     check=lambda e: email_problems(e, req), usage=usage)

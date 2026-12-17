@@ -48,3 +48,19 @@ def test_unknown_evidence_id_is_dropped(monkeypatch):
     fake_model(monkeypatch, [bad, bad])
     out = draft_email(REQ)
     assert out.used_evidence_ids == ["lumen-freight-3"]
+
+
+def test_sender_speaking_as_the_recipient_gets_a_retry(monkeypatch):
+    wrong = dict(GOOD, body="Hi there,\n\nI'm Nikita from Lumen Freight and we are hiring 9 SDRs.\n\nBest,\nNikita")
+    calls = fake_model(monkeypatch, [wrong, GOOD])
+    out = draft_email(REQ)
+    assert len(calls) == 2
+    assert "TO Lumen Freight" in calls[1][-1]["content"]
+    assert out.warnings == []
+
+
+def test_prompt_says_who_is_who(monkeypatch):
+    calls = fake_model(monkeypatch, [GOOD])
+    draft_email(REQ)
+    user = calls[0][1]["content"]
+    assert "SENDER: Nikita" in user and "RECIPIENT company: Lumen Freight" in user

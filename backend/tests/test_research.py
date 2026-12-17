@@ -26,11 +26,7 @@ COMPANY_PAGE = web.Page(
     title="Careers at Lumen Freight",
     text="Lumen Freight is hiring 9 SDRs to grow enterprise sales. We build logistics software.",
 )
-OTHER_PAGE = web.Page(
-    url="https://other.example.com",
-    title="Unrelated",
-    text="Nothing about that company here.",
-)
+OTHER_PAGE = web.Page(url="https://other.example.com", title="Unrelated", text="Nothing about that company here.")
 
 
 def fake_search(query, max_results=5, usage=None):
@@ -56,44 +52,19 @@ def run_with_answers(monkeypatch, answers):
 
 
 PLAN = {"queries": ["logistics software startups hiring SDRs"]}
-CANDIDATES = {
-    "companies": [
-        {
-            "name": "Lumen Freight",
-            "website": "lumenfreight.io",
-            "source": 1,
-            "quote": "Lumen Freight is a digital freight brokerage in Chicago.",
-        }
-    ]
-}
+CANDIDATES = {"companies": [{"name": "Lumen Freight", "website": "lumenfreight.io", "source": 1,
+                             "quote": "Lumen Freight is a digital freight brokerage in Chicago."}]}
 
 
 def qualification(checks):
-    return {
-        "summary": "Digital freight brokerage.",
-        "industry": "Logistics",
-        "location": "Chicago, IL",
-        "checks": checks,
-        "reasoning": "Hiring SDRs and in logistics.",
-    }
+    return {"summary": "Digital freight brokerage.", "industry": "Logistics", "location": "Chicago, IL",
+            "checks": checks, "reasoning": "Hiring SDRs and in logistics."}
 
 
 GOOD_CHECKS = [
     {"criterion": 1, "status": "unknown"},
-    {
-        "criterion": 2,
-        "status": "met",
-        "page": 2,
-        "quote": "We build logistics software.",
-        "kind": "website",
-    },
-    {
-        "criterion": 3,
-        "status": "met",
-        "page": 2,
-        "quote": "Lumen Freight is hiring 9 SDRs",
-        "kind": "hiring",
-    },
+    {"criterion": 2, "status": "met", "page": 2, "quote": "We build logistics software.", "kind": "website"},
+    {"criterion": 3, "status": "met", "page": 2, "quote": "Lumen Freight is hiring 9 SDRs", "kind": "hiring"},
 ]
 
 
@@ -103,13 +74,11 @@ def test_criteria_come_from_the_form():
 
 
 def test_verified_lead_and_score_by_code(monkeypatch):
-    result, calls = run_with_answers(
-        monkeypatch, [PLAN, CANDIDATES, qualification(GOOD_CHECKS)]
-    )
+    result, calls = run_with_answers(monkeypatch, [PLAN, CANDIDATES, qualification(GOOD_CHECKS)])
     assert len(calls) == 3
     lead = result.leads[0]
     assert lead.company == "Lumen Freight"
-    assert lead.score == 67  # 2 of 3 criteria met, computed by code
+    assert lead.score == 67                      # 2 of 3 criteria met, computed by code
     assert lead.tags == ["Industry", "Hiring SDRs / AEs"]
     assert {e.criterion for e in lead.evidence} == {"Industry", "Hiring SDRs / AEs"}
     assert all(e.confidence == 1.0 for e in lead.evidence)
@@ -118,9 +87,7 @@ def test_verified_lead_and_score_by_code(monkeypatch):
 
 
 def test_unrelated_page_is_not_shown_to_the_model(monkeypatch):
-    _, calls = run_with_answers(
-        monkeypatch, [PLAN, CANDIDATES, qualification(GOOD_CHECKS)]
-    )
+    _, calls = run_with_answers(monkeypatch, [PLAN, CANDIDATES, qualification(GOOD_CHECKS)])
     qualify_prompt = calls[2][1]["content"]
     assert "careers" in qualify_prompt.lower()
     assert "Nothing about that company" not in qualify_prompt
@@ -128,11 +95,9 @@ def test_unrelated_page_is_not_shown_to_the_model(monkeypatch):
 
 def test_invented_quote_gets_a_retry_then_is_downgraded(monkeypatch):
     bad = [dict(c) for c in GOOD_CHECKS]
-    bad[2]["quote"] = "Lumen Freight is hiring 40 SDRs"  # not on the page
-    result, calls = run_with_answers(
-        monkeypatch, [PLAN, CANDIDATES, qualification(bad), qualification(bad)]
-    )
-    assert len(calls) == 4  # one retry with the problem listed
+    bad[2]["quote"] = "Lumen Freight is hiring 40 SDRs"   # not on the page
+    result, calls = run_with_answers(monkeypatch, [PLAN, CANDIDATES, qualification(bad), qualification(bad)])
+    assert len(calls) == 4                                  # one retry with the problem listed
     assert "not on page 2" in calls[3][-1]["content"]
     lead = result.leads[0]
     hiring = next(c for c in lead.criteria if c.label == "Hiring SDRs / AEs")
@@ -142,17 +107,10 @@ def test_invented_quote_gets_a_retry_then_is_downgraded(monkeypatch):
 
 
 def test_company_not_named_in_its_quote_is_dropped(monkeypatch):
-    invented = {
-        "companies": [
-            {
-                "name": "Globex",
-                "source": 1,
-                "quote": "Lumen Freight is a digital freight brokerage in Chicago.",
-            }
-        ]
-    }
+    invented = {"companies": [{"name": "Globex", "source": 1,
+                               "quote": "Lumen Freight is a digital freight brokerage in Chicago."}]}
     result, calls = run_with_answers(monkeypatch, [PLAN, invented, invented])
-    assert len(calls) == 3  # plan, candidates, retry; no qualification
+    assert len(calls) == 3                                  # plan, candidates, retry; no qualification
     assert result.leads == []
     assert result.notes
 
@@ -160,52 +118,70 @@ def test_company_not_named_in_its_quote_is_dropped(monkeypatch):
 @pytest.mark.parametrize("missing", [[1], [1, 2, 3]])
 def test_missing_checks_become_unknown(monkeypatch, missing):
     checks = [c for c in GOOD_CHECKS if c["criterion"] not in missing]
-    result, calls = run_with_answers(
-        monkeypatch, [PLAN, CANDIDATES, qualification(checks), qualification(checks)]
-    )
+    result, calls = run_with_answers(monkeypatch, [PLAN, CANDIDATES, qualification(checks), qualification(checks)])
     lead = result.leads[0]
-    assert all(
-        c.status == "unknown"
-        for c in lead.criteria
-        if c.label
-        in {
-            label for i, (label, _) in enumerate(build_criteria(REQ), 1) if i in missing
-        }
-    )
+    assert all(c.status == "unknown" for c in lead.criteria if c.label in
+               {label for i, (label, _) in enumerate(build_criteria(REQ), 1) if i in missing})
 
 
 def test_formatting_slips_are_fixed_not_fatal(monkeypatch):
     sloppy = [
         {"criterion": 1, "status": "Unknown", "kind": None, "note": None},
-        {
-            "criterion": 2,
-            "status": "MET",
-            "page": 2,
-            "quote": "We build logistics software.",
-            "kind": "Website",
-        },
-        {
-            "criterion": 3,
-            "status": "yes",
-            "page": 2,
-            "quote": "Lumen Freight is hiring 9 SDRs",
-            "kind": "job post",
-        },
+        {"criterion": 2, "status": "MET", "page": 2, "quote": "We build logistics software.", "kind": "Website"},
+        {"criterion": 3, "status": "yes", "page": 2, "quote": "Lumen Freight is hiring 9 SDRs", "kind": "job post"},
     ]
-    result, calls = run_with_answers(
-        monkeypatch, [PLAN, CANDIDATES, qualification(sloppy)]
-    )
-    assert len(calls) == 3  # no retry needed
+    result, calls = run_with_answers(monkeypatch, [PLAN, CANDIDATES, qualification(sloppy)])
+    assert len(calls) == 3                                  # no retry needed
     lead = result.leads[0]
     assert lead.score == 67
-    assert {e.type for e in lead.evidence} == {
-        "website"
-    }  # unknown kinds become "website"
+    assert {e.type for e in lead.evidence} == {"website"}   # unknown kinds become "website"
 
 
 def test_unreadable_company_is_skipped_not_the_whole_run(monkeypatch):
-    result, calls = run_with_answers(
-        monkeypatch, [PLAN, CANDIDATES, "not json", "still not json"]
-    )
+    result, calls = run_with_answers(monkeypatch, [PLAN, CANDIDATES, "not json", "still not json"])
     assert result.leads == []
     assert any("skipped" in n for n in result.notes)
+
+
+def test_page_date_from_tavily_or_url():
+    assert web.page_date("2021-08-12T10:00:00Z", "https://x.com/a") == "2021-08-12"
+    assert web.page_date(None, "https://www.eu-startups.com/2021/08/berlin-based-elopage-raises") == "2021-08"
+    assert web.page_date(None, "https://lumenfreight.io/careers") == ""
+
+
+def test_old_funding_news_does_not_count(monkeypatch):
+    old = web.Page(url="https://news.example.com/2021/08/lumen-raise", title="Lumen raises",
+                   text="Lumen Freight is hiring 9 SDRs after its round.", date="2021-08")
+    monkeypatch.setattr(web, "search", lambda q, max_results=5, usage=None: [old] if "Lumen Freight" in q else [LIST_PAGE])
+    checks = [{"criterion": 1, "status": "unknown"}, {"criterion": 2, "status": "unknown"},
+              {"criterion": 3, "status": "met", "page": 2, "quote": "Lumen Freight is hiring 9 SDRs", "kind": "hiring"}]
+
+    def fake_complete(messages, temperature, usage):
+        answers = [PLAN, CANDIDATES, qualification(checks)]
+        fake_complete.n += 1
+        return json.dumps(answers[fake_complete.n - 1])
+    fake_complete.n = 0
+    monkeypatch.setattr(llm, "_complete", fake_complete)
+
+    result = research(REQ, max_leads=5)
+    hiring = next(c for c in result.leads[0].criteria if c.label == "Hiring SDRs / AEs")
+    assert hiring.status == "unknown" and "2021" in hiring.note
+    assert result.leads[0].evidence == []
+    assert any("from 2021" in n for n in result.notes)
+
+
+def test_news_site_is_not_the_company_domain(monkeypatch):
+    wrong = {"companies": [dict(CANDIDATES["companies"][0], website="thesaasnews.com")]}
+    result, _ = run_with_answers(monkeypatch, [PLAN, wrong, qualification(GOOD_CHECKS)])
+    assert result.leads[0].domain == ""
+
+
+def test_notes_say_how_many_companies_were_verified(monkeypatch):
+    result, _ = run_with_answers(monkeypatch, [PLAN, CANDIDATES, qualification(GOOD_CHECKS)])
+    assert any("1 companies proposed" in n and "1 verified" in n for n in result.notes)
+
+
+def test_time_sensitive_evidence_without_date_is_flagged(monkeypatch):
+    result, _ = run_with_answers(monkeypatch, [PLAN, CANDIDATES, qualification(GOOD_CHECKS)])
+    hiring = next(c for c in result.leads[0].criteria if c.label == "Hiring SDRs / AEs")
+    assert hiring.status == "met" and "Date of this evidence is unknown" in hiring.note

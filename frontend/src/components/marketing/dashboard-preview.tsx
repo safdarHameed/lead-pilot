@@ -10,21 +10,21 @@ import {
   Users,
 } from "lucide-react"
 import { LogoMark } from "@/components/shared/logo"
-import { CompanyAvatar, ScoreBar, StatusBadge } from "@/components/dashboard/lead-badges"
-import type { LeadStatus } from "@/lib/types"
+import { CompanyAvatar, ScoreBar } from "@/components/dashboard/lead-badges"
 
-const rows: { company: string; color: string; industry: string; score: number; status: LeadStatus }[] = [
-  { company: "Lumen Freight", color: "#6366f1", industry: "Logistics", score: 94, status: "qualified" },
-  { company: "Arcadia Health Cloud", color: "#10b981", industry: "Healthcare SaaS", score: 91, status: "qualified" },
-  { company: "Stackwise", color: "#22c55e", industry: "B2B SaaS", score: 90, status: "contacted" },
-  { company: "Quanta Ledger", color: "#8b5cf6", industry: "FinTech", score: 86, status: "qualified" },
-  { company: "Cobalt Shield", color: "#3b82f6", industry: "Cybersecurity", score: 84, status: "new" },
+/* Illustration only: example company names, in the shape the app shows real results. */
+const rows: { company: string; industry: string; score: number }[] = [
+  { company: "Example Freight", industry: "Logistics", score: 100 },
+  { company: "Sample Health Cloud", industry: "Healthcare SaaS", score: 80 },
+  { company: "Demo Ledger", industry: "FinTech", score: 75 },
+  { company: "Placeholder Shield", industry: "Cybersecurity", score: 60 },
+  { company: "Acme Robotics", industry: "Manufacturing", score: 40 },
 ]
 
 const steps = [
-  { label: "Parsed ICP & product", done: true },
-  { label: "Scanned 1,284 sources", done: true },
-  { label: "Scoring 42 companies", done: false },
+  { label: "Search queries written", done: true },
+  { label: "Companies picked from pages", done: true },
+  { label: "Checking criteria with quotes", done: false },
 ]
 
 export function DashboardPreview() {
@@ -38,7 +38,7 @@ export function DashboardPreview() {
           <span className="size-2.5 rounded-full bg-amber-400/80" />
           <span className="size-2.5 rounded-full bg-emerald-400/80" />
           <div className="mx-auto flex h-6 w-64 items-center justify-center rounded-md bg-muted/70 text-[11px] text-muted-foreground">
-            app.leadpilot.ai/dashboard
+            localhost:3000/dashboard
           </div>
         </div>
         <div className="flex text-left">
@@ -69,33 +69,32 @@ export function DashboardPreview() {
           <div className="min-w-0 flex-1 p-4 sm:p-5">
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
               {[
-                { k: "Total leads", v: "1,284", d: "+18%" },
-                { k: "Qualified", v: "412", d: "+24%" },
-                { k: "Reply rate", v: "31.4%", d: "+6.2pt" },
-                { k: "Hours saved", v: "326", d: "this month" },
+                { k: "Leads researched", v: "5", d: "1 run" },
+                { k: "Leads with evidence", v: "4", d: "of 5" },
+                { k: "Average score", v: "71", d: "criteria met" },
+                { k: "Email drafts", v: "1", d: "ready to edit" },
               ].map((s) => (
                 <div key={s.k} className="rounded-xl border border-border/70 bg-background/60 p-3">
                   <div className="text-[11px] text-muted-foreground">{s.k}</div>
                   <div className="mt-1 text-lg font-semibold tracking-tight">{s.v}</div>
-                  <div className="text-[10px] font-medium text-emerald-500">{s.d}</div>
+                  <div className="text-[10px] text-muted-foreground">{s.d}</div>
                 </div>
               ))}
             </div>
             <div className="mt-3 grid gap-3 lg:grid-cols-[1fr_220px]">
               <div className="overflow-hidden rounded-xl border border-border/70 bg-background/60">
                 <div className="flex items-center justify-between border-b border-border/70 px-3 py-2 text-xs font-medium">
-                  Top qualified leads
+                  Top leads
                   <span className="text-[10px] text-muted-foreground">Sorted by score</span>
                 </div>
                 {rows.map((r) => (
                   <div key={r.company} className="flex items-center gap-3 border-b border-border/50 px-3 py-2 last:border-0">
-                    <CompanyAvatar name={r.company} color={r.color} className="size-6 rounded-md text-[9px]" />
+                    <CompanyAvatar name={r.company} className="size-6 rounded-md text-[9px]" />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-xs font-medium">{r.company}</div>
                       <div className="text-[10px] text-muted-foreground">{r.industry}</div>
                     </div>
-                    <ScoreBar score={r.score} className="hidden sm:flex [&_span]:text-xs" />
-                    <StatusBadge status={r.status} className="text-[10px]" />
+                    <ScoreBar score={r.score} className="[&_span]:text-xs" />
                   </div>
                 ))}
               </div>
@@ -126,14 +125,14 @@ export function DashboardPreview() {
                     <Sparkles className="size-3.5 text-brand" /> Draft ready
                   </div>
                   <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
-                    “Hi Dana — congrats on the Series C. Teams ramping 9 new SDRs often find research is the
-                    bottleneck…”
+                    “Hi there, I saw that you are hiring SDRs. Our agent could take the account research off their
+                    plate…”
                   </p>
                   <div className="mt-2.5 flex gap-1.5">
                     <span className="rounded-md bg-primary px-2 py-1 text-[10px] font-medium text-primary-foreground">
-                      Approve
+                      Copy
                     </span>
-                    <span className="rounded-md border border-border px-2 py-1 text-[10px]">Edit</span>
+                    <span className="rounded-md border border-border px-2 py-1 text-[10px]">Regenerate</span>
                   </div>
                 </div>
               </div>

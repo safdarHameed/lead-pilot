@@ -3,37 +3,13 @@
 import * as React from "react"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
-import {
-  Bell,
-  ChevronsUpDown,
-  History,
-  Inbox,
-  LayoutDashboard,
-  LogOut,
-  Menu,
-  Plus,
-  Search,
-  Settings,
-  Sparkles,
-  Users,
-  CreditCard,
-  User,
-} from "lucide-react"
+import { History, Inbox, LayoutDashboard, Menu, Plus, RefreshCw, Search, Settings, Sparkles, Users } from "lucide-react"
 import { Logo } from "@/components/shared/logo"
 import { ThemeToggle } from "@/components/shared/theme-toggle"
 import { Button, buttonVariants } from "@/components/ui/button"
-import { Avatar, AvatarFallback } from "@/components/ui/avatar"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
 import { Input } from "@/components/ui/input"
+import { API_URL, api, errorMessage, isAbort } from "@/lib/api"
 import { useLeadStore } from "@/lib/store"
 import { cn } from "@/lib/utils"
 
@@ -46,12 +22,25 @@ const nav = [
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ]
 
+/* The pathname of a dynamic route (/dashboard/leads/[id]) is known only at request time,
+   so the links are prerendered without an active item and updated when it streams in. */
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
-  const pathname = usePathname()
+  return (
+    <React.Suspense fallback={<NavList pathname="" onNavigate={onNavigate} />}>
+      <CurrentNavList onNavigate={onNavigate} />
+    </React.Suspense>
+  )
+}
+
+function CurrentNavList({ onNavigate }: { onNavigate?: () => void }) {
+  return <NavList pathname={usePathname()} onNavigate={onNavigate} />
+}
+
+function NavList({ pathname, onNavigate }: { pathname: string; onNavigate?: () => void }) {
   const { leads } = useLeadStore()
   const counts: Record<string, number> = {
-    "/dashboard/leads": leads.filter((l) => l.status === "new").length,
-    "/dashboard/outreach": leads.filter((l) => l.email.status === "draft" && l.status !== "disqualified").length,
+    "/dashboard/leads": leads.length,
+    "/dashboard/outreach": leads.filter((l) => l.email).length,
   }
   return (
     <nav className="flex flex-col gap-0.5">
@@ -84,115 +73,68 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   )
 }
 
+type Health = { state: "checking" | "ok" | "down"; model?: string; error?: string }
+
+/** GET /health: is the backend reachable, and which model does it use. */
+export function useApiHealth() {
+  const [health, setHealth] = React.useState<Health>({ state: "checking" })
+  const [attempt, setAttempt] = React.useState(0)
+
+  React.useEffect(() => {
+    const controller = new AbortController()
+    api
+      .health(controller.signal)
+      .then((h) => setHealth({ state: "ok", model: h.model }))
+      .catch((error) => {
+        if (!isAbort(error)) setHealth({ state: "down", error: errorMessage(error) })
+      })
+    return () => controller.abort()
+  }, [attempt])
+
+  const recheck = React.useCallback(() => {
+    setHealth({ state: "checking" })
+    setAttempt((n) => n + 1)
+  }, [])
+
+  return { ...health, recheck }
+}
+
+function ApiStatus() {
+  const health = useApiHealth()
+  return (
+    <div className="rounded-xl border border-sidebar-border bg-background/50 p-3.5">
+      <div className="flex items-center gap-2 text-sm font-medium">
+        <span
+          className={cn(
+            "size-2 rounded-full",
+            health.state === "ok" ? "bg-emerald-500" : health.state === "down" ? "bg-red-500" : "animate-pulse bg-muted-foreground/50"
+          )}
+        />
+        {health.state === "ok" ? "API connected" : health.state === "down" ? "API unreachable" : "Checking API…"}
+      </div>
+      <p className="mt-1 truncate text-xs text-muted-foreground" title={API_URL}>
+        {health.state === "ok" ? `Model: ${health.model}` : API_URL}
+      </p>
+      {health.state === "down" && (
+        <Button variant="outline" size="sm" className="mt-3 w-full" onClick={health.recheck}>
+          <RefreshCw /> Retry
+        </Button>
+      )}
+    </div>
+  )
+}
+
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <div className="flex h-full flex-col gap-6 p-3">
       <div className="flex items-center justify-between px-1.5 pt-1.5">
         <Logo href="/dashboard" />
       </div>
-      <DropdownMenu>
-        <DropdownMenuTrigger className="flex w-full items-center gap-2.5 rounded-lg border border-sidebar-border bg-background/50 px-2.5 py-2 text-left text-sm transition-colors hover:bg-sidebar-accent/60">
-          <span className="flex size-6 items-center justify-center rounded-md bg-gradient-to-br from-zinc-700 to-zinc-900 text-[11px] font-semibold text-white">
-            A
-          </span>
-          <span className="flex-1 truncate font-medium">Acme Inc.</span>
-          <ChevronsUpDown className="size-3.5 text-muted-foreground" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent className="w-56">
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>Workspaces</DropdownMenuLabel>
-            <DropdownMenuItem>Acme Inc. · Growth</DropdownMenuItem>
-            <DropdownMenuItem>Acme EMEA · Starter</DropdownMenuItem>
-          </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem>
-            <Plus /> Create workspace
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
       <div className="flex-1">
-        <div className="mb-2 px-2.5 text-[11px] font-medium tracking-wider text-muted-foreground/80 uppercase">
-          Workspace
-        </div>
         <NavLinks onNavigate={onNavigate} />
       </div>
-      <div className="rounded-xl border border-sidebar-border bg-gradient-to-b from-brand/10 to-transparent p-3.5">
-        <div className="flex items-center gap-2 text-sm font-medium">
-          <Sparkles className="size-4 text-brand" /> Growth plan
-        </div>
-        <p className="mt-1 text-xs text-muted-foreground">3,612 of 5,000 lead credits used</p>
-        <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-muted">
-          <div className="h-full w-[72%] rounded-full bg-brand-gradient" />
-        </div>
-        <Link
-          href="/dashboard/settings?tab=billing"
-          onClick={onNavigate}
-          className={cn(buttonVariants({ variant: "outline", size: "sm" }), "mt-3 w-full")}
-        >
-          Upgrade
-        </Link>
-      </div>
+      <ApiStatus />
     </div>
-  )
-}
-
-function Notifications() {
-  const { activity } = useLeadStore()
-  const [seen, setSeen] = React.useState(false)
-  return (
-    <DropdownMenu onOpenChange={(o) => o && setSeen(true)}>
-      <DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label="Notifications" className="relative" />}>
-        <Bell className="size-4" />
-        {!seen && <span className="absolute top-1.5 right-1.5 size-2 rounded-full bg-brand ring-2 ring-background" />}
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-80">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>Notifications</DropdownMenuLabel>
-          {activity.slice(0, 5).map((a) => (
-            <DropdownMenuItem key={a.id} className="flex-col items-start gap-0.5 py-2">
-              <span className="text-sm font-medium">{a.title}</span>
-              <span className="line-clamp-1 text-xs text-muted-foreground">{a.detail}</span>
-              <span className="text-[11px] text-muted-foreground/70">{a.time}</span>
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
-
-function UserMenu() {
-  const router = useRouter()
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <Avatar className="size-8">
-          <AvatarFallback className="bg-brand-gradient text-xs font-semibold text-white">AM</AvatarFallback>
-        </Avatar>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel className="text-foreground">
-            <div className="text-sm font-medium">Alex Morgan</div>
-            <div className="text-xs font-normal text-muted-foreground">alex@acme.com</div>
-          </DropdownMenuLabel>
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => router.push("/dashboard/settings")}>
-          <User /> Profile
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => router.push("/dashboard/settings?tab=billing")}>
-          <CreditCard /> Billing
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => router.push("/dashboard/settings")}>
-          <Settings /> Settings
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem variant="destructive" onClick={() => router.push("/login")}>
-          <LogOut /> Log out
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
   )
 }
 
@@ -203,7 +145,7 @@ function GlobalSearch() {
   const [focused, setFocused] = React.useState(false)
   const inputRef = React.useRef<HTMLInputElement>(null)
   const results = q
-    ? leads.filter((l) => `${l.company} ${l.industry} ${l.contact.name}`.toLowerCase().includes(q.toLowerCase())).slice(0, 6)
+    ? leads.filter((l) => `${l.company} ${l.domain} ${l.industry} ${l.location}`.toLowerCase().includes(q.toLowerCase())).slice(0, 6)
     : []
 
   React.useEffect(() => {
@@ -226,7 +168,7 @@ function GlobalSearch() {
         onChange={(e) => setQ(e.target.value)}
         onFocus={() => setFocused(true)}
         onBlur={() => setTimeout(() => setFocused(false), 150)}
-        placeholder="Search leads, companies, contacts…"
+        placeholder="Search leads by company, industry, location…"
         className="h-8.5 bg-muted/40 pr-12 pl-8"
       />
       <kbd className="pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded border border-border bg-background px-1.5 text-[10px] text-muted-foreground sm:block">
@@ -284,10 +226,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Plus className="size-3.5" /> New research
             </Link>
             <ThemeToggle />
-            <Notifications />
-            <div className="ml-1">
-              <UserMenu />
-            </div>
           </div>
         </header>
         <main className="flex-1">{children}</main>

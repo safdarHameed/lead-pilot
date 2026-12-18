@@ -2,58 +2,55 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { ArrowUpRight, CheckCheck, Inbox, MailCheck, Send } from "lucide-react"
-import { toast } from "sonner"
+import { ArrowUpRight, CheckCheck, Inbox, PenLine } from "lucide-react"
 import { Card } from "@/components/ui/card"
-import { Button } from "@/components/ui/button"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { useLeadStore } from "@/lib/store"
-import type { EmailStatus } from "@/lib/types"
-import { cn } from "@/lib/utils"
+import { useHydrated, useLeadStore } from "@/lib/store"
+import type { Lead } from "@/lib/types"
+import { cn, timeAgo } from "@/lib/utils"
 import { PageContainer, PageHeader } from "./app-shell"
-import { CompanyAvatar, EmailStatusBadge } from "./lead-badges"
+import { CompanyAvatar } from "./lead-badges"
 import { EmailEditor } from "./email-editor"
+import { PageSkeleton } from "./page-skeleton"
+
+type Queue = "todo" | "draft"
+
+/** Which queue a lead is in. A lead without verified evidence has nothing to write an email from. */
+function queueOf(lead: Lead): Queue | null {
+  if (lead.email) return "draft"
+  return lead.evidence.length ? "todo" : null
+}
 
 export function Outreach() {
-  const { leads, updateEmail, logActivity } = useLeadStore()
-  const pool = leads.filter((l) => l.status !== "disqualified")
-  const [filter, setFilter] = React.useState<EmailStatus>("draft")
-  const list = pool.filter((l) => l.email.status === filter)
-  const [activeId, setActiveId] = React.useState<string | null>(list[0]?.id ?? null)
-  const active = pool.find((l) => l.id === activeId && l.email.status === filter) ?? list[0]
+  const hydrated = useHydrated()
+  const { leads } = useLeadStore()
+  const [picked, setFilter] = React.useState<Queue | null>(null)
+  const [activeId, setActiveId] = React.useState<string | null>(null)
 
-  const counts = {
-    draft: pool.filter((l) => l.email.status === "draft").length,
-    approved: pool.filter((l) => l.email.status === "approved").length,
-    sent: pool.filter((l) => l.email.status === "sent").length,
-  }
+  if (!hydrated) return <PageSkeleton />
 
-  function approveAll() {
-    list.forEach((l) => updateEmail(l.id, { status: "approved" }))
-    logActivity({ kind: "approved", title: `${list.length} emails approved`, detail: "Bulk approval · by you" })
-    toast.success(`${list.length} drafts approved`)
+  const counts: Record<Queue, number> = { todo: 0, draft: 0 }
+  for (const l of leads) {
+    const q = queueOf(l)
+    if (q) counts[q] += 1
   }
+  // until a tab is picked, open the first queue that has something in it
+  const filter: Queue = picked ?? (counts.draft || !counts.todo ? "draft" : "todo")
+  const list = leads.filter((l) => queueOf(l) === filter)
+  // keep the open email on screen while it moves between queues (to draft -> drafts)
+  const active = leads.find((l) => l.id === activeId && queueOf(l) !== null) ?? list[0]
 
   return (
     <PageContainer>
       <PageHeader
         title="Outreach"
-        description="Review, edit and approve AI-drafted emails. Nothing is sent without your sign-off."
-        actions={
-          filter === "draft" &&
-          list.length > 0 && (
-            <Button variant="outline" onClick={approveAll}>
-              <CheckCheck /> Approve all {list.length}
-            </Button>
-          )
-        }
+        description="Draft and edit emails written from the evidence you approved. LeadPilot never sends email: copy the text into your email client."
       />
 
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2">
         {[
-          { k: "Needs review", v: counts.draft, icon: Inbox, c: "text-amber-500" },
-          { k: "Approved & queued", v: counts.approved, icon: MailCheck, c: "text-emerald-500" },
-          { k: "Sent this week", v: counts.sent, icon: Send, c: "text-violet-500" },
+          { k: "Leads without a draft", v: counts.todo, icon: PenLine, c: "text-sky-500" },
+          { k: "Email drafts", v: counts.draft, icon: Inbox, c: "text-amber-500" },
         ].map((s) => (
           <Card key={s.k} className="flex-row items-center gap-4 px-5">
             <span className="flex size-10 items-center justify-center rounded-xl bg-muted">
@@ -70,11 +67,16 @@ export function Outreach() {
       <div className="grid gap-4 lg:grid-cols-[340px_1fr]">
         <Card className="gap-0 self-start py-0">
           <div className="border-b border-border/70 p-3">
-            <Tabs value={filter} onValueChange={(v) => setFilter(v as EmailStatus)}>
+            <Tabs
+              value={filter}
+              onValueChange={(v) => {
+                setFilter(v as Queue)
+                setActiveId(null)
+              }}
+            >
               <TabsList className="w-full">
-                <TabsTrigger value="draft">Review {counts.draft > 0 && <span className="text-xs opacity-60">{counts.draft}</span>}</TabsTrigger>
-                <TabsTrigger value="approved">Approved</TabsTrigger>
-                <TabsTrigger value="sent">Sent</TabsTrigger>
+                <TabsTrigger value="todo">To draft {counts.todo > 0 && <span className="text-xs opacity-60">{counts.todo}</span>}</TabsTrigger>
+                <TabsTrigger value="draft">Drafts {counts.draft > 0 && <span className="text-xs opacity-60">{counts.draft}</span>}</TabsTrigger>
               </TabsList>
             </Tabs>
           </div>
@@ -82,8 +84,20 @@ export function Outreach() {
             {list.length === 0 ? (
               <div className="px-4 py-14 text-center">
                 <CheckCheck className="mx-auto size-8 text-emerald-500/70" />
-                <div className="mt-3 text-sm font-medium">All caught up</div>
-                <p className="mt-1 text-xs text-muted-foreground">No emails in this queue.</p>
+                <div className="mt-3 text-sm font-medium">Nothing here</div>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {filter === "todo" ? (
+                    <>
+                      Every lead with evidence has a draft.{" "}
+                      <Link href="/dashboard/research" className="font-medium text-brand hover:underline">
+                        Run a research
+                      </Link>{" "}
+                      to find more.
+                    </>
+                  ) : (
+                    "No email has been drafted yet."
+                  )}
+                </p>
               </div>
             ) : (
               list.map((l) => (
@@ -95,14 +109,16 @@ export function Outreach() {
                     active?.id === l.id ? "bg-accent" : "hover:bg-muted/50"
                   )}
                 >
-                  <CompanyAvatar name={l.company} color={l.color} />
+                  <CompanyAvatar name={l.company} />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-sm font-medium">{l.contact.name}</span>
-                      <span className="shrink-0 text-[11px] text-muted-foreground">{l.email.updatedAt}</span>
+                      <span className="truncate text-sm font-medium">{l.company}</span>
+                      <span className="shrink-0 text-[11px] text-muted-foreground">{timeAgo(l.email?.updatedAt ?? l.researchedAt)}</span>
                     </div>
-                    <div className="truncate text-xs text-muted-foreground">{l.company}</div>
-                    <div className="mt-1 truncate text-xs">{l.email.subject}</div>
+                    <div className="truncate text-xs text-muted-foreground">
+                      Score {l.score} · {l.industry}
+                    </div>
+                    <div className="mt-1 truncate text-xs">{l.email?.subject ?? "No draft yet"}</div>
                   </div>
                 </button>
               ))
@@ -113,26 +129,25 @@ export function Outreach() {
         {active ? (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-3">
-              <CompanyAvatar name={active.company} color={active.color} />
+              <CompanyAvatar name={active.company} />
               <div>
                 <div className="font-medium">{active.company}</div>
                 <div className="text-xs text-muted-foreground">
                   Score {active.score} · {active.industry}
                 </div>
               </div>
-              <EmailStatusBadge status={active.email.status} />
               <Link
-                href={`/dashboard/leads/${active.id}`}
+                href={`/dashboard/leads/${active.id}?tab=evidence`}
                 className="ml-auto inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
               >
-                View research <ArrowUpRight className="size-3.5" />
+                View evidence <ArrowUpRight className="size-3.5" />
               </Link>
             </div>
             <EmailEditor lead={active} />
           </div>
         ) : (
           <Card className="flex min-h-80 items-center justify-center text-sm text-muted-foreground">
-            Select an email to review
+            Select a lead to work on its email
           </Card>
         )}
       </div>

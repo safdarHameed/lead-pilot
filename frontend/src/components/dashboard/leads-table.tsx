@@ -7,9 +7,6 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
-  Ban,
-  CheckCircle2,
-  Clock,
   Download,
   Eye,
   Mail,
@@ -17,29 +14,29 @@ import {
   Plus,
   Search,
   SearchX,
+  Sparkles,
 } from "lucide-react"
 import { toast } from "sonner"
 import { Card } from "@/components/ui/card"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { SimpleSelect } from "@/components/shared/simple-select"
-import { useLeadStore } from "@/lib/store"
-import type { Lead, LeadStatus } from "@/lib/types"
+import { useHydrated, useLeadStore } from "@/lib/store"
+import type { Lead } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { PageContainer, PageHeader } from "./app-shell"
-import { CompanyAvatar, ScoreBar, StatusBadge, statusMeta, statusOrder } from "./lead-badges"
+import { CompanyAvatar, ScoreBar } from "./lead-badges"
+import { PageSkeleton } from "./page-skeleton"
 
-type SortKey = "score" | "company" | "employees"
+type SortKey = "score" | "company"
 const PAGE_SIZE = 8
 
 type SortState = { key: SortKey; dir: "asc" | "desc" }
@@ -76,8 +73,8 @@ function SortHead({
 
 export function LeadsTable() {
   const router = useRouter()
-  const { leads, setStatus, logActivity } = useLeadStore()
-  const [tab, setTab] = React.useState<"all" | LeadStatus>("all")
+  const hydrated = useHydrated()
+  const { leads } = useLeadStore()
   const [q, setQ] = React.useState("")
   const [industry, setIndustry] = React.useState("all")
   const [minScore, setMinScore] = React.useState("0")
@@ -88,43 +85,29 @@ export function LeadsTable() {
   const industries = Array.from(new Set(leads.map((l) => l.industry))).sort()
 
   const filtered = React.useMemo(() => {
-    const num = (s: string) => Number(s.replace(/,/g, ""))
     return leads
-      .filter((l) => tab === "all" || l.status === tab)
       .filter((l) => industry === "all" || l.industry === industry)
       .filter((l) => l.score >= Number(minScore))
       .filter((l) =>
-        `${l.company} ${l.domain} ${l.industry} ${l.contact.name} ${l.location}`.toLowerCase().includes(q.toLowerCase())
+        `${l.company} ${l.domain} ${l.industry} ${l.location} ${l.tags.join(" ")}`.toLowerCase().includes(q.toLowerCase())
       )
       .sort((a, b) => {
         const d = sort.dir === "asc" ? 1 : -1
         if (sort.key === "company") return a.company.localeCompare(b.company) * d
-        if (sort.key === "employees") return (num(a.employees) - num(b.employees)) * d
         return (a.score - b.score) * d
       })
-  }, [leads, tab, industry, minScore, q, sort])
+  }, [leads, industry, minScore, q, sort])
 
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
   const page = Math.min(rawPage, pages - 1)
   const rows = filtered.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE)
   const allSelected = rows.length > 0 && rows.every((r) => selected.includes(r.id))
 
-  const counts = Object.fromEntries(statusOrder.map((s) => [s, leads.filter((l) => l.status === s).length]))
-
-  function changeStatus(ids: string[], status: LeadStatus) {
-    setStatus(ids, status)
-    if (status === "qualified" && ids.length === 1) {
-      const l = leads.find((x) => x.id === ids[0])
-      if (l) logActivity({ kind: "qualified", title: `${l.company} qualified`, detail: `Score ${l.score} · marked by you`, leadId: l.id })
-    }
-    toast.success(`${ids.length} lead${ids.length > 1 ? "s" : ""} marked as ${statusMeta[status].label.toLowerCase()}`)
-    setSelected([])
-  }
-
   function exportCsv(list: Lead[]) {
-    const header = "Company,Domain,Industry,Employees,Score,Status,Contact,Title,Email"
+    const header = "Company,Domain,Industry,Location,Score,Criteria met,Summary"
+    const cell = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`
     const body = list
-      .map((l) => [l.company, l.domain, l.industry, l.employees, l.score, l.status, l.contact.name, l.contact.title, l.contact.email].map((v) => `"${v}"`).join(","))
+      .map((l) => [l.company, l.domain, l.industry, l.location, l.score, l.tags.join("; "), l.summary].map(cell).join(","))
       .join("\n")
     const blob = new Blob([`${header}\n${body}`], { type: "text/csv" })
     const url = URL.createObjectURL(blob)
@@ -136,14 +119,29 @@ export function LeadsTable() {
     toast.success(`Exported ${list.length} leads to CSV`)
   }
 
+  if (!hydrated) return <PageSkeleton />
+
+  if (leads.length === 0) {
+    return (
+      <PageContainer className="flex min-h-[70vh] flex-col items-center justify-center text-center">
+        <SearchX className="size-10 text-muted-foreground/50" />
+        <h1 className="mt-4 text-xl font-semibold">No leads yet</h1>
+        <p className="mt-1 max-w-sm text-sm text-muted-foreground">Leads appear here after a research run. They are saved in this browser.</p>
+        <Link href="/dashboard/research" className={cn(buttonVariants(), "mt-6")}>
+          <Sparkles className="size-4" /> Start research
+        </Link>
+      </PageContainer>
+    )
+  }
+
   return (
     <PageContainer>
       <PageHeader
         title="Leads"
-        description={`${leads.length} researched companies · ${counts.qualified} qualified`}
+        description={`${leads.length} researched ${leads.length === 1 ? "company" : "companies"}, saved in this browser`}
         actions={
           <>
-            <Button variant="outline" onClick={() => exportCsv(filtered)}>
+            <Button variant="outline" disabled={filtered.length === 0} onClick={() => exportCsv(filtered)}>
               <Download /> Export
             </Button>
             <Link href="/dashboard/research" className={buttonVariants()}>
@@ -153,24 +151,6 @@ export function LeadsTable() {
         }
       />
 
-      <div className="-mx-1 overflow-x-auto px-1">
-        <Tabs value={tab} onValueChange={(v) => {
-            setTab(v as typeof tab)
-            setPage(0)
-          }}>
-          <TabsList variant="line" className="h-9">
-            <TabsTrigger value="all" className="px-3">
-              All <span className="ml-1 text-xs text-muted-foreground tabular-nums">{leads.length}</span>
-            </TabsTrigger>
-            {statusOrder.map((s) => (
-              <TabsTrigger key={s} value={s} className="px-3">
-                {statusMeta[s].label} <span className="ml-1 text-xs text-muted-foreground tabular-nums">{counts[s]}</span>
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
-      </div>
-
       <Card className="gap-0 py-0">
         <div className="flex flex-col gap-3 border-b border-border/70 p-3 sm:flex-row sm:items-center">
           <div className="relative flex-1">
@@ -178,7 +158,7 @@ export function LeadsTable() {
             <Input value={q} onChange={(e) => {
                 setQ(e.target.value)
                 setPage(0)
-              }} placeholder="Filter by company, contact, location…" className="pl-8 sm:max-w-xs" />
+              }} placeholder="Filter by company, industry, location…" className="pl-8 sm:max-w-xs" />
           </div>
           <div className="flex flex-wrap gap-2">
             <SimpleSelect
@@ -210,15 +190,6 @@ export function LeadsTable() {
           <div className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-brand/5 px-4 py-2 text-sm animate-in fade-in slide-in-from-top-1">
             <span className="font-medium">{selected.length} selected</span>
             <span className="mx-1 h-4 w-px bg-border" />
-            <Button size="sm" variant="ghost" onClick={() => changeStatus(selected, "qualified")}>
-              <CheckCircle2 /> Qualify
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => changeStatus(selected, "nurture")}>
-              <Clock /> Nurture
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => changeStatus(selected, "disqualified")}>
-              <Ban /> Disqualify
-            </Button>
             <Button size="sm" variant="ghost" onClick={() => exportCsv(leads.filter((l) => selected.includes(l.id)))}>
               <Download /> Export
             </Button>
@@ -242,17 +213,16 @@ export function LeadsTable() {
               </TableHead>
               <SortHead sort={sort} onSort={setSort} k="company">Company</SortHead>
               <TableHead className="hidden md:table-cell">Industry</TableHead>
-              <SortHead sort={sort} onSort={setSort} k="employees" className="hidden lg:table-cell">Size</SortHead>
-              <TableHead className="hidden xl:table-cell">Contact</TableHead>
+              <TableHead className="hidden lg:table-cell">Location</TableHead>
+              <TableHead className="hidden xl:table-cell">Criteria met</TableHead>
               <SortHead sort={sort} onSort={setSort} k="score">Score</SortHead>
-              <TableHead>Status</TableHead>
               <TableHead className="w-12 pr-4" />
             </TableRow>
           </TableHeader>
           <TableBody>
             {rows.length === 0 ? (
               <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={8} className="py-16 text-center">
+                <TableCell colSpan={7} className="py-16 text-center">
                   <SearchX className="mx-auto size-8 text-muted-foreground/50" />
                   <div className="mt-3 font-medium">No leads match these filters</div>
                   <p className="mt-1 text-sm text-muted-foreground">Try widening your search or score threshold.</p>
@@ -264,7 +234,6 @@ export function LeadsTable() {
                       setQ("")
                       setIndustry("all")
                       setMinScore("0")
-                      setTab("all")
                     }}
                   >
                     Reset filters
@@ -288,24 +257,20 @@ export function LeadsTable() {
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-3">
-                      <CompanyAvatar name={l.company} color={l.color} />
+                      <CompanyAvatar name={l.company} />
                       <div className="min-w-0">
                         <div className="font-medium group-hover:text-brand">{l.company}</div>
-                        <div className="text-xs text-muted-foreground">{l.domain}</div>
+                        {l.domain && <div className="text-xs text-muted-foreground">{l.domain}</div>}
                       </div>
                     </div>
                   </TableCell>
                   <TableCell className="hidden text-muted-foreground md:table-cell">{l.industry}</TableCell>
-                  <TableCell className="hidden text-muted-foreground tabular-nums lg:table-cell">{l.employees}</TableCell>
-                  <TableCell className="hidden xl:table-cell">
-                    <div className="text-sm">{l.contact.name}</div>
-                    <div className="text-xs text-muted-foreground">{l.contact.title}</div>
+                  <TableCell className="hidden text-muted-foreground lg:table-cell">{l.location}</TableCell>
+                  <TableCell className="hidden text-muted-foreground tabular-nums xl:table-cell">
+                    {l.criteria.filter((c) => c.status === "met").length} of {l.criteria.length}
                   </TableCell>
                   <TableCell>
                     <ScoreBar score={l.score} />
-                  </TableCell>
-                  <TableCell>
-                    <StatusBadge status={l.status} />
                   </TableCell>
                   <TableCell className="pr-4" onClick={(e) => e.stopPropagation()}>
                     <DropdownMenu>
@@ -317,17 +282,7 @@ export function LeadsTable() {
                           <Eye /> View details
                         </DropdownMenuItem>
                         <DropdownMenuItem onClick={() => router.push(`/dashboard/leads/${l.id}?tab=outreach`)}>
-                          <Mail /> Review email
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem onClick={() => changeStatus([l.id], "qualified")}>
-                          <CheckCircle2 /> Mark qualified
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => changeStatus([l.id], "nurture")}>
-                          <Clock /> Move to nurture
-                        </DropdownMenuItem>
-                        <DropdownMenuItem variant="destructive" onClick={() => changeStatus([l.id], "disqualified")}>
-                          <Ban /> Disqualify
+                          <Mail /> Outreach email
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>

@@ -12,7 +12,6 @@ const links = [
   { href: "#features", label: "Features" },
   { href: "#how-it-works", label: "How it works" },
   { href: "#benefits", label: "Benefits" },
-  { href: "#pricing", label: "Pricing" },
 ]
 
 export function Navbar() {
@@ -53,11 +52,8 @@ export function Navbar() {
         </div>
         <div className="hidden items-center gap-2 md:flex">
           <ThemeToggle />
-          <Link href="/login" className={buttonVariants({ variant: "ghost", size: "lg" })}>
-            Log in
-          </Link>
-          <Link href="/signup" className={cn(buttonVariants({ size: "lg" }), "px-3.5 shadow-[0_6px_20px_-8px_var(--brand)]")}>
-            Get started
+          <Link href="/dashboard" className={cn(buttonVariants({ size: "lg" }), "px-3.5 shadow-[0_6px_20px_-8px_var(--brand)]")}>
+            Open the app
           </Link>
         </div>
         <div className="flex items-center gap-1 md:hidden">
@@ -82,14 +78,9 @@ export function Navbar() {
               </li>
             ))}
           </ul>
-          <div className="grid grid-cols-2 gap-2">
-            <Link href="/login" className={buttonVariants({ variant: "outline", size: "lg" })}>
-              Log in
-            </Link>
-            <Link href="/signup" className={buttonVariants({ size: "lg" })}>
-              Get started
-            </Link>
-          </div>
+          <Link href="/dashboard" className={cn(buttonVariants({ size: "lg" }), "w-full")}>
+            Open the app
+          </Link>
         </div>
       )}
     </header>

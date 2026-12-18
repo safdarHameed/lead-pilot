@@ -29,6 +29,24 @@ def quote_in(quote: str | None, text: str) -> bool:
     return q in normalize(text)
 
 
+def near_name(quote: str | None, text: str, name: str, radius: int = 300) -> bool:
+    """
+    True if the quote sits within `radius` characters of a mention of the company.
+    A true sentence about the market in general is not evidence about this company.
+    """
+    if not quote_in(quote, text):
+        return False
+    page, key = normalize(text), normalize(name)
+    q = normalize(quote).strip(" \"'").removeprefix("...").removesuffix("...").strip(" .\"'")
+    start = page.find(q)
+    end = start + len(q)
+    for match in re.finditer(re.escape(key), page):
+        gap = max(match.start() - end, start - match.end(), 0)
+        if gap <= radius:
+            return True
+    return False
+
+
 def year_of(date: str) -> int | None:
     """Year from a date like '2021-08-12' or '2021'."""
     match = re.match(r"(19|20)\d\d", date or "")

@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field, field_validator
 
 from app import search as web
-from app.evidence import normalize, quote_in, year_of
+from app.evidence import near_name, normalize, quote_in, year_of
 from app.llm import LLMError, chat_json
 from app.schemas import Criterion, Evidence, EvidenceType, Lead, ResearchRequest, ResearchResponse
 from app.usage import Usage
@@ -22,16 +22,16 @@ from app.usage import Usage
 CANDIDATE_TEXT_CHARS = 2000   # per search result shown when picking companies
 QUALIFY_PAGE_CHARS = 2500     # per page shown when checking one company
 QUALIFY_MAX_PAGES = 4
-# News, hiring and funding older than this many years are not current buying signals
+# Buying signals (hiring, funding...) older than this many years are not current.
+# Facts like industry or city do not expire and are not checked for age.
 MAX_SIGNAL_AGE_YEARS = 1
-TIME_SENSITIVE = {"news", "hiring", "funding"}
 
 
 # ---------- criteria ----------
 
 def build_criteria(req: ResearchRequest) -> list[tuple[str, str]]:
     """(short label for the UI, full text for the model). Built by code from the form."""
-    criteria = [("ICP fit", f"Matches the ideal customer: {req.icp}")]
+    criteria = [("ICP fit", f"What the company does and who it sells to fits this ideal customer: {req.icp}")]
     if req.industries:
         criteria.append(("Industry", f"Works in one of these industries: {', '.join(req.industries)}"))
     if req.regions:
@@ -183,18 +183,22 @@ class Qualification(BaseModel):
         return value or ""
 
 
-QUALIFY_SYSTEM = """You check ONE company against a founder's criteria, using ONLY the pages given.
+QUALIFY_SYSTEM = """You check whether ONE company is a good potential CUSTOMER for a founder's product,
+against the founder's criteria, using ONLY the pages given.
 For every criterion give a status:
 - "met" or "not_met": only with an exact quote from one page that shows it, and that page's number;
 - "unknown": the pages do not say. This is a normal, honest answer. Never guess.
 The quote must ITSELF show the criterion: for a region it names the place, for hiring
 it names the role, for funding it names the round. General growth is not "hiring SDRs".
-Each quote is ONE continuous piece of a page, copied character by character.
+Each quote is ONE continuous piece of a page, copied character by character, from a part of
+the page that talks about THIS company (close to its name). A true sentence about the market
+in general is not evidence about the company.
 Never join pieces with "...". Never use outside knowledge about the company.
 Each page shows its date when known: say so in "note" when the evidence is old.
 "kind" says what the quote is: news, hiring, tech, funding, social or website.
 "summary": one or two sentences on what the company does, from the pages.
-"reasoning": two or three sentences on why it may or may not be a good lead, naming the criteria."""
+"reasoning": two or three sentences, from the founder's point of view, on why this company might
+or might not buy the founder's product, naming the criteria."""
 
 
 def _around_name(text: str, name: str, budget: int = QUALIFY_PAGE_CHARS, radius: int = 500) -> str:
@@ -212,7 +216,15 @@ def _around_name(text: str, name: str, budget: int = QUALIFY_PAGE_CHARS, radius:
     return " ... ".join(text[s:e] for s, e in merged)[:budget]
 
 
-def qualify_problems(q: Qualification, criteria_count: int, shown: list[str]) -> list[str]:
+def _about_company(quote: str | None, shown: str, title: str, name: str) -> bool:
+    """The quote is on the page AND about this company: near its name, or on a page about it."""
+    if normalize(name) in normalize(title):
+        return quote_in(quote, shown)
+    return near_name(quote, shown, name)
+
+
+def qualify_problems(q: Qualification, criteria_count: int, shown: list[str],
+                     titles: list[str] | None = None, name: str = "") -> list[str]:
     problems = []
     numbers = [c.criterion for c in q.checks]
     missing = sorted(set(range(1, criteria_count + 1)) - set(numbers))
@@ -230,12 +242,17 @@ def qualify_problems(q: Qualification, criteria_count: int, shown: list[str]) ->
                 f"Criterion {c.criterion}: the quote is not on page {c.page} as one continuous piece. "
                 "Copy one exact sentence without '...', or use status 'unknown'."
             )
+        elif titles and name and not _about_company(c.quote, shown[c.page - 1], titles[c.page - 1], name):
+            problems.append(
+                f"Criterion {c.criterion}: the quote is not about {name}. Quote a sentence close to "
+                f"where page {c.page} names {name}, or use status 'unknown'."
+            )
     return problems
 
 
 def qualify(
     cand: Candidate, source: web.Page, criteria: list[tuple[str, str]], run_id: str,
-    usage: Usage, notes: list[str],
+    usage: Usage, notes: list[str], product: str = "", signals: frozenset[str] = frozenset(),
 ) -> Lead:
     # Pages: the result that named the company + a search about the company itself.
     # Only pages that mention the company are kept, to avoid a different company with the same name.
@@ -258,10 +275,13 @@ def qualify(
         f"[page {i}] {p.title}\nURL: {p.url}\nDate: {p.date or 'unknown'}\n{s}"
         for i, (p, s) in enumerate(zip(pages, shown), start=1)
     )
+    titles = [p.title for p in pages]
     q = chat_json(
-        QUALIFY_SYSTEM, f"Company: {cand.name}\n\nCriteria:\n{listing}\n\nPages:\n{body}",
+        QUALIFY_SYSTEM,
+        f"Founder's product: {product or 'not given'}\nCompany to check: {cand.name}\n\n"
+        f"Criteria:\n{listing}\n\nPages:\n{body}",
         Qualification, temperature=0.1,
-        check=lambda q: qualify_problems(q, len(criteria), shown), usage=usage,
+        check=lambda q: qualify_problems(q, len(criteria), shown, titles, cand.name), usage=usage,
     )
 
     # Code decides what counts: a "met"/"not_met" without a verifiable quote becomes "unknown"
@@ -272,22 +292,23 @@ def qualify(
         status = c.status if c else "unknown"
         verified = (
             c is not None and c.page is not None and 1 <= c.page <= len(shown)
-            and quote_in(c.quote, shown[c.page - 1])
+            and _about_company(c.quote, shown[c.page - 1], pages[c.page - 1].title, cand.name)
         )
         note = (c.note if c else "") or ""
         if status != "unknown" and not verified:
-            notes.append(f"{cand.name}: '{label}' downgraded to unknown, its quote was not found on the page.")
+            notes.append(f"{cand.name}: '{label}' downgraded to unknown, no quote about the company was found on the page.")
             status = "unknown"
         if status != "unknown":
             page = pages[c.page - 1]
             year = year_of(page.date)
             # Code, not the model, decides that a 2021 funding round is not a current signal
-            if c.kind in TIME_SENSITIVE and year and year < date.today().year - MAX_SIGNAL_AGE_YEARS:
+            is_signal = label in signals
+            if is_signal and year and year < date.today().year - MAX_SIGNAL_AGE_YEARS:
                 notes.append(f"{cand.name}: '{label}' downgraded to unknown, the evidence is from {year}.")
                 note = f"Evidence found, but it is from {year}: too old to count as a current signal."
                 status = "unknown"
             else:
-                if c.kind in TIME_SENSITIVE and not year:
+                if is_signal and not year:
                     note = (note + " " if note else "") + "Date of this evidence is unknown: check it before relying on it."
                 evidence.append(Evidence(
                     id=f"{lead_id}-{i}", type=c.kind, source=_domain(page.url), url=page.url,
@@ -329,7 +350,8 @@ def research(req: ResearchRequest, max_leads: int) -> ResearchResponse:
     leads = []
     for cand, page in candidates:
         try:
-            leads.append(qualify(cand, page, criteria, run_id, usage, notes))
+            leads.append(qualify(cand, page, criteria, run_id, usage, notes,
+                                 product=req.product, signals=frozenset(req.signals)))
         except LLMError:
             # One unreadable answer skips that company, not the whole run
             notes.append(f"{cand.name}: skipped, the model's answer could not be read twice.")

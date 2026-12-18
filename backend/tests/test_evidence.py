@@ -1,4 +1,4 @@
-from app.evidence import numbers_in, quote_in, year_of
+from app.evidence import near_name, numbers_in, quote_in, year_of
 
 PAGE = "Lumen Freight announced a “$85M Series C” on Monday.\nThe company is hiring   9 SDRs in Chicago."
 
@@ -41,3 +41,12 @@ def test_year_of():
 
 def test_numbers():
     assert numbers_in("raised $85M, 9 SDRs, 2.5x") == {"85", "9", "2.5"}
+
+
+def test_near_name():
+    filler = "Other news about the market. " * 20
+    page = "The European SaaS sector has quietly become a global force. " + filler + "Celonis is a process mining company based in Munich."
+    assert near_name("Celonis is a process mining company based in Munich.", page, "Celonis")
+    assert near_name("based in Munich", page + " More text.", "Celonis")
+    # true sentence, but about the market and far from the company name
+    assert not near_name("The European SaaS sector has quietly become a global force.", page, "Celonis")

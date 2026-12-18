@@ -185,3 +185,45 @@ def test_time_sensitive_evidence_without_date_is_flagged(monkeypatch):
     result, _ = run_with_answers(monkeypatch, [PLAN, CANDIDATES, qualification(GOOD_CHECKS)])
     hiring = next(c for c in result.leads[0].criteria if c.label == "Hiring SDRs / AEs")
     assert hiring.status == "met" and "Date of this evidence is unknown" in hiring.note
+
+
+def test_age_check_applies_only_to_buying_signals(monkeypatch):
+    old = web.Page(url="https://news.example.com/2021/08/lumen", title="Lumen Freight in 2021",
+                   text="Lumen Freight builds logistics software in Chicago. Lumen Freight is hiring 9 SDRs.",
+                   date="2021-08")
+    monkeypatch.setattr(web, "search", lambda q, max_results=5, usage=None: [old] if "Lumen Freight" in q else [LIST_PAGE])
+    checks = [{"criterion": 1, "status": "unknown"},
+              {"criterion": 2, "status": "met", "page": 2, "quote": "Lumen Freight builds logistics software", "kind": "news"},
+              {"criterion": 3, "status": "met", "page": 2, "quote": "Lumen Freight is hiring 9 SDRs", "kind": "news"}]
+    answers = [PLAN, CANDIDATES, qualification(checks)]
+    monkeypatch.setattr(llm, "_complete", lambda m, t, u: json.dumps(answers.pop(0)))
+    lead = research(REQ, max_leads=5).leads[0]
+    status = {c.label: c.status for c in lead.criteria}
+    assert status["Industry"] == "met"                 # a fact, does not expire
+    assert status["Hiring SDRs / AEs"] == "unknown"    # a buying signal from 2021
+
+
+def test_quote_about_the_market_is_not_evidence_about_the_company(monkeypatch):
+    listing = web.Page(url="https://list.example.com", title="Top logistics startups",
+                       text="Logistics software is booming across Europe this year. " + "Filler text here. " * 22
+                            + "Lumen Freight is hiring 9 SDRs to grow enterprise sales.")
+    monkeypatch.setattr(web, "search", lambda q, max_results=5, usage=None: [listing] if "Lumen Freight" in q else [LIST_PAGE])
+    checks = [{"criterion": 1, "status": "unknown"},
+              {"criterion": 2, "status": "met", "page": 2, "quote": "Logistics software is booming across Europe this year."},
+              {"criterion": 3, "status": "met", "page": 2, "quote": "Lumen Freight is hiring 9 SDRs", "kind": "hiring"}]
+    answers = [PLAN, CANDIDATES, qualification(checks), qualification(checks)]
+    prompts = []
+
+    def fake(messages, t, u):
+        prompts.append(messages)
+        return json.dumps(answers.pop(0))
+    monkeypatch.setattr(llm, "_complete", fake)
+    lead = research(REQ, max_leads=5).leads[0]
+    assert "not about Lumen Freight" in prompts[-1][-1]["content"]   # retry told the model why
+    status = {c.label: c.status for c in lead.criteria}
+    assert status["Industry"] == "unknown" and status["Hiring SDRs / AEs"] == "met"
+
+
+def test_qualify_prompt_includes_the_founders_product(monkeypatch):
+    _, calls = run_with_answers(monkeypatch, [PLAN, CANDIDATES, qualification(GOOD_CHECKS)])
+    assert "Founder's product: An AI agent that researches" in calls[2][1]["content"]
